@@ -1,0 +1,8 @@
+decay:
+  enabled: true
+  lambda: 0.01
+identity:
+  email: agent@localhost
+  name: Agent
+  sign_commits: false
+version: 1
