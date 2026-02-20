@@ -15,7 +15,7 @@ Current AI memory approaches (vector DBs, knowledge graphs) are black boxes. You
 
 ```bash
 # Install
-pip install gam
+pip install substr8-gam
 
 # Initialize in any git repo
 cd my-agent
@@ -99,13 +99,13 @@ Exercises 4-5x/week, quit alcohol.
 
 ```bash
 # Basic (keyword search only)
-pip install gam
+pip install substr8-gam
 
 # With semantic search (embeddings)
-pip install gam[retrieval]
+pip install substr8-gam[retrieval]
 
 # Development
-pip install gam[dev]
+pip install substr8-gam[dev]
 ```
 
 ## Integration with FDAA
