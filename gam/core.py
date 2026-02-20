@@ -18,6 +18,8 @@ import git
 import yaml
 
 from .index import GAMIndex, HAS_EMBEDDINGS
+from .permissions import PermissionManager, PermissionLevel
+from .identity import IdentityManager, HAS_CRYPTO
 
 
 # === Data Types ===
@@ -77,6 +79,13 @@ class GAMRepository:
         
         # Initialize index
         self.index = GAMIndex(self.gam_dir, enable_semantic=enable_semantic)
+        
+        # Initialize permissions
+        self.permissions = PermissionManager(self.gam_dir)
+        
+        # Initialize identity (lazy - needs passphrase)
+        self._identity_manager: Optional[IdentityManager] = None
+        self._active_agent: Optional[str] = None
     
     def _load_config(self) -> dict:
         """Load GAM configuration."""
@@ -100,6 +109,21 @@ class GAMRepository:
                 "lambda": 0.01,
             },
         }
+    
+    def init_identity(self, passphrase: str) -> IdentityManager:
+        """Initialize identity manager with master seed."""
+        self._identity_manager = IdentityManager(self.gam_dir)
+        self._identity_manager.init_master_seed(passphrase)
+        return self._identity_manager
+    
+    def set_active_agent(self, agent_name: str):
+        """Set the active agent for signing operations."""
+        self._active_agent = agent_name
+    
+    @property
+    def identity(self) -> Optional[IdentityManager]:
+        """Get identity manager (None if not initialized)."""
+        return self._identity_manager
     
     def _ensure_structure(self):
         """Ensure GAM directory structure exists."""
@@ -178,7 +202,7 @@ class GAMRepository:
                             created_at=datetime.fromisoformat(fm["created"]) if "created" in fm else datetime.now(timezone.utc),
                             modified_at=datetime.fromisoformat(fm["modified"]) if "modified" in fm else datetime.now(timezone.utc),
                         ))
-                        i += 3
+                        i += 2
                         continue
                 except (yaml.YAMLError, KeyError):
                     pass
@@ -191,20 +215,27 @@ class GAMRepository:
         # Check tags for routing hints
         tags = set(metadata.tags)
         
-        if "daily" in tags or metadata.source == "conversation":
+        # Explicit daily tag goes to daily
+        if "daily" in tags:
             date_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
             return self.path / "memory" / "daily" / f"{date_str}.md"
         
+        # Entity tag with related paths
         if "entity" in tags and len(metadata.related) > 0:
             entity_name = Path(metadata.related[0]).stem
             return self.path / "memory" / "entities" / f"{entity_name}.md"
         
-        # Default to topics based on first tag
+        # Route by first tag to topics (if not "daily")
         if metadata.tags:
             topic = metadata.tags[0].lower().replace(" ", "-")
             return self.path / "memory" / "topics" / f"{topic}.md"
         
-        # Fallback to daily
+        # Only fallback to daily for conversations with no tags
+        if metadata.source == "conversation":
+            date_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            return self.path / "memory" / "daily" / f"{date_str}.md"
+        
+        # Final fallback
         date_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         return self.path / "memory" / "daily" / f"{date_str}.md"
     
@@ -216,6 +247,7 @@ class GAMRepository:
         title: Optional[str] = None,
         metadata: Optional[MemoryMetadata] = None,
         file_path: Optional[Path] = None,
+        require_signature: bool = True,
     ) -> Memory:
         """
         Store a new memory with full provenance.
@@ -225,15 +257,43 @@ class GAMRepository:
             title: Optional title (extracted from content if not provided)
             metadata: Memory metadata (defaults provided if not specified)
             file_path: Explicit file path (auto-routed if not specified)
+            require_signature: Enforce permission-based signing (default True)
         
         Returns:
             The created Memory with commit SHA
+        
+        Raises:
+            PermissionError: If path requires signature and none available
         """
         metadata = metadata or MemoryMetadata()
         memory_id = self._generate_id()
         
         # Route to appropriate file
         target = file_path or self._route_memory(content, metadata)
+        rel_path = str(target.relative_to(self.path)) if target.is_absolute() else str(target)
+        
+        # Check permissions
+        if require_signature:
+            perm = self.permissions.config.get_permission(rel_path)
+            
+            if perm == PermissionLevel.READONLY:
+                raise PermissionError(f"Path '{rel_path}' is read-only")
+            
+            if perm == PermissionLevel.HUMAN_SIGN:
+                raise PermissionError(
+                    f"Path '{rel_path}' requires human GPG signature. "
+                    "Use git commit -S manually or set require_signature=False"
+                )
+            
+            if perm == PermissionLevel.AGENT_SIGN:
+                if not (self._identity_manager and self._active_agent):
+                    raise PermissionError(
+                        f"Path '{rel_path}' requires agent signature. "
+                        "Call init_identity() and set_active_agent() first, "
+                        "or set require_signature=False"
+                    )
+        
+        # Ensure target directory exists
         target.parent.mkdir(parents=True, exist_ok=True)
         
         # Format the entry
@@ -264,6 +324,18 @@ class GAMRepository:
         commit_msg += f"- Classification: {metadata.classification}\n"
         if metadata.related:
             commit_msg += f"- Related: {', '.join(metadata.related)}\n"
+        
+        # Add agent signature if available and required
+        agent_signature = None
+        if require_signature and self._identity_manager and self._active_agent:
+            agent = self._identity_manager.get_agent(self._active_agent)
+            if agent:
+                import base64
+                # Sign the memory content
+                sig_content = f"{memory_id}:{rel_path}:{self._compute_content_hash(body)}"
+                agent_signature = agent.sign(sig_content.encode())
+                sig_b64 = base64.b64encode(agent_signature).decode()
+                commit_msg += f"\nAgent-Signature: {agent.did}\nSignature: {sig_b64[:64]}..."
         
         # Commit (signing handled by git config)
         commit = self.repo.index.commit(commit_msg)
@@ -296,6 +368,7 @@ class GAMRepository:
         query: str,
         limit: int = 10,
         classification: Optional[ClassificationType] = None,
+        include_raw: bool = True,
     ) -> list[Memory]:
         """
         Retrieve memories matching a query.
@@ -307,6 +380,7 @@ class GAMRepository:
             query: Search query (keywords)
             limit: Maximum results
             classification: Filter by classification level
+            include_raw: Also search files without GAM frontmatter
         
         Returns:
             List of matching memories, scored and sorted
@@ -320,17 +394,38 @@ class GAMRepository:
                 if ".gam" in str(file_path):
                     continue
                 
+                # Try parsing as GAM format first
                 memories = self._parse_memory_file(file_path)
-                for mem in memories:
-                    # Filter by classification
-                    if classification and mem.metadata.classification != classification:
-                        continue
-                    
-                    # Simple keyword matching
-                    content_lower = mem.content.lower()
+                
+                if memories:
+                    for mem in memories:
+                        # Filter by classification
+                        if classification and mem.metadata.classification != classification:
+                            continue
+                        
+                        # Simple keyword matching
+                        content_lower = mem.content.lower()
+                        score = sum(1 for term in query_terms if term in content_lower)
+                        
+                        if score > 0:
+                            results.append((score, mem))
+                elif include_raw:
+                    # No GAM frontmatter - search raw content
+                    content = file_path.read_text()
+                    content_lower = content.lower()
                     score = sum(1 for term in query_terms if term in content_lower)
                     
                     if score > 0:
+                        # Create a pseudo-memory from raw file
+                        rel_path = str(file_path.relative_to(self.path))
+                        mem = Memory(
+                            id=f"raw:{rel_path}",
+                            file_path=rel_path,
+                            content=content[:2000],  # Truncate for display
+                            metadata=MemoryMetadata(source="import"),
+                            created_at=datetime.fromtimestamp(file_path.stat().st_mtime, tz=timezone.utc),
+                            modified_at=datetime.fromtimestamp(file_path.stat().st_mtime, tz=timezone.utc),
+                        )
                         results.append((score, mem))
         
         # Sort by score descending
@@ -532,12 +627,12 @@ class GAMRepository:
                 content = file_path.read_text()
                 
                 # Find the memory block and replace with tombstone
-                # This is a simplified implementation
                 if memory_id in content:
-                    # Replace content with tombstone
+                    # Match: ---\n(frontmatter with id)---\n\n(content until next --- or end)
+                    # Use .*? with DOTALL to match across lines
                     new_content = re.sub(
-                        rf'---\n[^-]*id: {re.escape(memory_id)}[^-]*---\n\n[^-]*?(?=\n---|\Z)',
-                        f'<!-- FORGOTTEN: {memory_id} - {reason} -->\n\n',
+                        rf'---\n(?:(?!---\n).)*id: {re.escape(memory_id)}(?:(?!---\n).)*\n---\n\n.*?(?=\n---\n|\Z)',
+                        f'<!-- FORGOTTEN: {memory_id} - {reason} -->',
                         content,
                         flags=re.DOTALL
                     )

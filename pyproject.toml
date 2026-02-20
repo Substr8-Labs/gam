@@ -26,16 +26,26 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+crypto = [
+    "cryptography>=41.0",
+]
 retrieval = [
     "sentence-transformers>=2.0",
     "usearch>=2.0",
+]
+full = [
+    "cryptography>=41.0",
+    "sentence-transformers>=2.0",
 ]
 dev = [
     "pytest>=7.0",
     "pytest-cov>=4.0",
     "ruff>=0.1.0",
+    "cryptography>=41.0",
 ]
 
+# CLI provided via substr8 package
+# Direct gam command kept for development
 [project.scripts]
 gam = "gam.cli:main"
 

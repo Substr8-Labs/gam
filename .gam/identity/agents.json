@@ -1,0 +1,10 @@
+{
+  "agents": {
+    "ada": {
+      "did": "did:key:z6MkqvTEgH4JvC19XdD7jcTAakGVa9aNg7YUya6cN9mD3yxL",
+      "public_key": "qmfkVCzjqxEOJegk4WijWL4fZdS+V3pdL27LvsOLvHk=",
+      "derivation_path": "m/44'/0'/0'/0",
+      "name": "ada"
+    }
+  }
+}
