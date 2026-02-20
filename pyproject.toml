@@ -1,5 +1,5 @@
 [project]
-name = "gam"
+name = "substr8-gam"
 version = "0.1.0"
 description = "Git-Native Agent Memory - Verifiable memory for AI agents"
 readme = "README.md"
@@ -59,3 +59,6 @@ target-version = "py310"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["gam"]
